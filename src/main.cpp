@@ -15,6 +15,7 @@
 #include <atomic>
 #include <mutex>
 #include <algorithm>
+#include <set>
 #include <arpa/inet.h>
 
 using namespace scanner;
@@ -44,7 +45,14 @@ void print_usage(const char* argv0) {
         "                             заменяет позиционный <target>\n"
         "  --parallel <n>             сколько целей сканировать одновременно (по умолч. 1)\n"
         "                             --output/--json/--html в этом режиме используются как\n"
-        "                             шаблон: report.txt -> report_<target>.txt для каждой цели\n\n"
+        "                             шаблон: report.txt -> report_<target>.txt для каждой цели\n"
+        "  --resume                   пропускать цели, уже отмеченные готовыми в state-файле\n"
+        "                             (по умолчанию \"<targets-file>.state\", копится всегда,\n"
+        "                             используется на пропуск только с этим флагом)\n"
+        "  --state-file <path>        свой путь к state-файлу вместо дефолтного\n\n"
+        "Throttle-профиль (v1.2.0) — единая ручка на агрессивность всех трёх стадий сразу,\n"
+        "перекрывает timing/threads/rate-limit из пресета уровня (но не сам набор проверок):\n"
+        "  --profile <stealth|normal|aggressive>   по умолч. normal (= как задал --level)\n\n"
         "Точечные переопределения пресета уровня (перекрывают --level):\n"
         "  --ports <spec>            список/диапазон портов, напр. 1-65535\n"
         "  --wordlist <path>         вордлист для перебора путей\n"
@@ -180,12 +188,15 @@ int main(int argc, char** argv) {
     std::string target;
     ScanOptions opts;
 
-    // ---- Первый проход: только --level, чтобы применить пресет ДО остальных флагов
-    //      (явные флаги, разобранные ниже, всегда перекрывают пресет уровня) ----
+    // ---- Первый проход: только --level и --profile, чтобы применить пресет+профиль
+    //      ДО остальных флагов (явные флаги, разобранные ниже, всегда перекрывают их) ----
+    std::string profile_arg;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--level" && i + 1 < argc) {
             opts.level = std::stoi(argv[i + 1]);
+        } else if (a == "--profile" && i + 1 < argc) {
+            profile_arg = argv[i + 1];
         }
     }
     if (opts.level < 1 || opts.level > 5) {
@@ -193,6 +204,12 @@ int main(int argc, char** argv) {
         return 2;
     }
     apply_level_preset(opts);
+    try {
+        apply_throttle_profile(opts, profile_arg);
+    } catch (const std::exception& e) {
+        std::cerr << "Ошибка: " << e.what() << "\n";
+        return 2;
+    }
 
     // ---- Второй проход: остальные флаги, каждый явно перекрывает пресет уровня ----
     for (int i = 1; i < argc; ++i) {
@@ -222,6 +239,9 @@ int main(int argc, char** argv) {
         else if (a == "--verbose") opts.verbose = true;
         else if (a == "--targets-file") opts.targets_file = next("--targets-file");
         else if (a == "--parallel") opts.parallel_targets = std::stoi(next("--parallel"));
+        else if (a == "--resume") opts.resume = true;
+        else if (a == "--state-file") opts.state_file = next("--state-file");
+        else if (a == "--profile") { next("--profile"); /* уже обработан в первом проходе */ }
         else if (a == "--ports-timeout") opts.ports_timeout_sec = std::stoi(next("--ports-timeout"));
         else if (a == "--vuln-timeout") opts.vuln_timeout_sec = std::stoi(next("--vuln-timeout"));
         else if (a == "--paths-timeout") opts.paths_timeout_sec = std::stoi(next("--paths-timeout"));
@@ -238,6 +258,10 @@ int main(int argc, char** argv) {
 
     if (opts.parallel_targets < 1) {
         std::cerr << "Ошибка: --parallel должен быть >= 1 (получено " << opts.parallel_targets << ")\n";
+        return 2;
+    }
+    if (opts.targets_file.empty() && (opts.resume || !opts.state_file.empty())) {
+        std::cerr << "Ошибка: --resume/--state-file имеют смысл только вместе с --targets-file\n";
         return 2;
     }
 
@@ -278,6 +302,34 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    std::string state_path = opts.state_file.empty() ? default_state_path(opts.targets_file) : opts.state_file;
+
+    if (opts.resume) {
+        std::set<std::string> done = load_completed_targets(state_path);
+        if (!done.empty()) {
+            size_t before = targets.size();
+            std::vector<std::string> remaining;
+            remaining.reserve(targets.size());
+            for (auto& t : targets) {
+                if (!done.count(t)) remaining.push_back(t);
+            }
+            targets = std::move(remaining);
+            std::cerr << "[batch] --resume: пропускаю " << (before - targets.size())
+                       << " уже готовых целей из " << state_path << "\n";
+        }
+        if (targets.empty()) {
+            std::cout << "[batch] все цели уже отмечены готовыми в " << state_path
+                       << " — сканировать нечего (удали state-файл для полного перезапуска)\n";
+            return 0;
+        }
+    }
+
+    ResumeState resume_state(state_path);
+    if (!resume_state.ok()) {
+        std::cerr << "[!] Не удалось открыть state-файл на запись: " << state_path
+                   << " (--resume в следующий раз не сработает, но сам скан продолжится)\n";
+    }
+
     std::cerr << "[batch] целей: " << targets.size() << " | параллельно: " << opts.parallel_targets << "\n";
 
     BatchProgress progress(targets.size());
@@ -298,6 +350,7 @@ int main(int argc, char** argv) {
             std::string hpath = opts.output_html_path.empty() ? "" : derive_batch_path(opts.output_html_path, t);
 
             TargetOutcome r = run_target(t, opts, rpath, jpath, hpath, /*show_live_timer=*/false);
+            resume_state.mark_done(t);
             if (!r.ports_ok) failures.fetch_add(1);
             progress.report_finished(t, r.ports_ok, r.duration_s, r.ports, r.findings, r.paths);
 
@@ -319,7 +372,8 @@ int main(int argc, char** argv) {
     std::cout << "[batch] завершено: " << targets.size() << " целей, ошибок: " << failures.load()
                << " | портов всего: " << total_ports << " | находок всего: " << total_findings
                << " | страниц всего: " << total_paths
-               << "\n[batch] отчёты по каждой цели: " << derive_batch_path(opts.report_path, "TARGET") << "\n";
+               << "\n[batch] отчёты по каждой цели: " << derive_batch_path(opts.report_path, "TARGET")
+               << "\n[batch] state (для --resume): " << state_path << "\n";
 
     return failures.load() == 0 ? 0 : 3;
 }

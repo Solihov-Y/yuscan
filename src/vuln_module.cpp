@@ -38,6 +38,14 @@ bool run_vuln_scan(const std::vector<std::string>& http_urls, ScanResult& result
         argv.push_back("-tags");
         argv.push_back(opts.vuln_tags);
     }
+    if (opts.vuln_rate_limit > 0) {
+        argv.push_back("-rate-limit");
+        argv.push_back(std::to_string(opts.vuln_rate_limit));
+    }
+    if (opts.vuln_concurrency > 0) {
+        argv.push_back("-c");
+        argv.push_back(std::to_string(opts.vuln_concurrency));
+    }
 
     if (opts.verbose) {
         std::cerr << "[vuln] запускаю детект уязвимостей по " << http_urls.size() << " URL(ам)...\n";

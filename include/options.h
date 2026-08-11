@@ -51,12 +51,37 @@ struct ScanOptions {
     // ---- batch-режим (v1.1.0): список целей из файла вместо одной позиционной цели ----
     std::string targets_file;        // если не пусто — цели читаются построчно отсюда
     int parallel_targets = 1;        // сколько целей сканировать одновременно (--parallel)
+
+    // ---- resume для batch-режима (v1.2.0) ----
+    // Каждая batch-цель, для которой run_target() завершился (успешно или с ошибкой —
+    // ошибка тоже осмысленный результат, отчёт с NOTES уже записан), помечается
+    // "готово" в state-файле. --resume пропускает уже помеченные цели при перезапуске
+    // после Ctrl+C/краша, вместо того чтобы сканировать всё заново с нуля.
+    bool resume = false;             // пропускать цели, уже отмеченные в state-файле
+    std::string state_file;          // "" = дефолт: "<targets-file>.state"
+
+    // ---- throttle-профиль (v1.2.0): единая ручка на агрессивность всех трёх стадий ----
+    // "" / "normal" — ничего не меняет (пресет уровня остаётся как есть).
+    // "stealth"     — ниже timing/threads/rate-limit на всех стадиях сразу.
+    // "aggressive"  — выше threads/rate-limit, максимальный timing nmap.
+    // Применяется ПОСЛЕ пресета уровня, но ДО явных точечных флагов
+    // (--paths-threads и т.п. всегда перекрывают профиль, как и пресет уровня).
+    std::string profile;
+    int vuln_rate_limit = 0;         // nuclei -rate-limit; 0 = не передавать (дефолт nuclei)
+    int vuln_concurrency = 0;        // nuclei -c; 0 = не передавать (дефолт nuclei)
+    int paths_rate_limit = 0;        // feroxbuster --rate-limit; 0 = не передавать (без лимита)
 };
 
 // Применяет пресет параметров для opts.level (1..5).
 // Вызывается ДО разбора остальных CLI-флагов, так что явно переданные флаги
 // (--ports, --tags, --wordlist и т.п.) всегда перекрывают пресет уровня.
 void apply_level_preset(ScanOptions& opts);
+
+// Применяет throttle-профиль (stealth/normal/aggressive) к opts.
+// Вызывается ПОСЛЕ apply_level_preset(), но ДО разбора точечных флагов
+// (--paths-threads и т.п.), чтобы явные флаги всегда были последним словом.
+// Бросает std::invalid_argument на неизвестное имя профиля.
+void apply_throttle_profile(ScanOptions& opts, const std::string& profile);
 
 // Короткое человекочитаемое описание уровня, используется в --help и в отчёте.
 std::string level_description(int level);

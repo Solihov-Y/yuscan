@@ -56,4 +56,20 @@ std::string derive_batch_path(const std::string& base_path, const std::string& t
     return base_path.substr(0, dot) + suffix + base_path.substr(dot);
 }
 
+std::string default_state_path(const std::string& targets_file) {
+    return targets_file + ".state";
+}
+
+std::set<std::string> load_completed_targets(const std::string& state_path) {
+    std::set<std::string> done;
+    std::ifstream in(state_path);
+    if (!in) return done; // файла нет — это не ошибка, просто первый запуск
+    std::string line;
+    while (std::getline(in, line)) {
+        std::string t = trim(line);
+        if (!t.empty()) done.insert(t);
+    }
+    return done;
+}
+
 } // namespace scanner

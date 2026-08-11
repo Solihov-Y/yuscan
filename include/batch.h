@@ -1,7 +1,9 @@
 #pragma once
 #include <string>
 #include <vector>
+#include <set>
 #include <mutex>
+#include <fstream>
 #include <cstdio>
 
 namespace scanner {
@@ -51,6 +53,44 @@ private:
     size_t total_;
     size_t started_ = 0;
     size_t finished_ = 0;
+    std::mutex mtx_;
+};
+
+// ---------------------------------------------------------------------------
+// Resume для batch-режима (v1.2.0). Дефолтный путь к state-файлу —
+// "<targets-file>.state". Формат — простой текстовый список целей, по одной
+// на строку, дописывается по одной строке сразу после того, как run_target()
+// завершается для этой цели (успешно или с ошибкой — неважно, отчёт с NOTES
+// уже сохранён, повторная попытка без вмешательства человека даст тот же
+// результат). Именно поэтому запись идёт построчно с немедленным flush —
+// при Ctrl+C/креше теряется максимум текущая недописанная цель, а не весь
+// прогресс с начала батча.
+// ---------------------------------------------------------------------------
+
+// "<targets-file>.state" — путь по умолчанию, если --state-file не задан явно.
+std::string default_state_path(const std::string& targets_file);
+
+// Загружает список уже обработанных целей из state-файла.
+// Если файла нет — просто возвращает пустой набор (это НЕ ошибка: это первый запуск).
+std::set<std::string> load_completed_targets(const std::string& state_path);
+
+// Потокобезопасная запись в state-файл: несколько целей в batch-режиме
+// сканируются параллельно и финишируют в произвольном порядке из разных потоков.
+class ResumeState {
+public:
+    explicit ResumeState(const std::string& state_path)
+        : out_(state_path, std::ios::app) {}
+
+    bool ok() const { return static_cast<bool>(out_); }
+
+    void mark_done(const std::string& target) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        out_ << target << "\n";
+        out_.flush();
+    }
+
+private:
+    std::ofstream out_;
     std::mutex mtx_;
 };
 

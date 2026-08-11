@@ -39,6 +39,10 @@ bool run_content_scan(const std::string& base_url, ScanResult& result, const Sca
         argv.push_back("-x");
         argv.push_back(opts.paths_extensions);
     }
+    if (opts.paths_rate_limit > 0) {
+        argv.push_back("--rate-limit");
+        argv.push_back(std::to_string(opts.paths_rate_limit));
+    }
 
     if (opts.verbose) {
         std::cerr << "[content] запускаю перебор путей по " << base_url << " ...\n";

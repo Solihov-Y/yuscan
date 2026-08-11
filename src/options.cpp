@@ -1,4 +1,5 @@
 #include "options.h"
+#include <stdexcept>
 
 namespace scanner {
 
@@ -119,6 +120,36 @@ std::string level_description(int level) {
         case 5: return "максимальный — все 65535 портов, все доступные проверки, глубокий рекурсивный перебор путей (large)";
         default: return "неизвестный уровень";
     }
+}
+
+// ---------------------------------------------------------------------------
+// Throttle-профили (v1.2.0). В отличие от уровня (который решает, СКОЛЬКО
+// проверять), профиль решает, КАК БЫСТРО стучаться в цель — единая ручка на
+// timing/threads/rate-limit сразу для nmap + nuclei + feroxbuster, вместо
+// того чтобы дёргать три разных тайминга по отдельности.
+// ---------------------------------------------------------------------------
+void apply_throttle_profile(ScanOptions& opts, const std::string& profile) {
+    if (profile.empty() || profile == "normal") {
+        return; // ничего не меняем — остаётся то, что задал пресет уровня
+    }
+    if (profile == "stealth") {
+        opts.ports_timing = "-T2";
+        if (opts.paths_threads > 10) opts.paths_threads = 10;
+        opts.paths_rate_limit = 5;   // feroxbuster: не больше 5 запросов/сек
+        opts.vuln_rate_limit = 20;   // nuclei: не больше 20 запросов/сек
+        opts.vuln_concurrency = 5;
+        return;
+    }
+    if (profile == "aggressive") {
+        opts.ports_timing = "-T5";
+        if (opts.paths_threads < 100) opts.paths_threads = 100;
+        opts.paths_rate_limit = 0;   // без лимита
+        opts.vuln_rate_limit = 300;
+        opts.vuln_concurrency = 50;
+        return;
+    }
+    throw std::invalid_argument(
+        "неизвестный --profile: \"" + profile + "\" (допустимо: stealth, normal, aggressive)");
 }
 
 } // namespace scanner
