@@ -21,6 +21,7 @@ add_executable(yuscan
     src/content_module.cpp
     src/aggregator.cpp
     src/scan_timer.cpp
+    src/batch.cpp
 )
 
 target_include_directories(yuscan PRIVATE include)

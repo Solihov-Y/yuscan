@@ -1,4 +1,5 @@
 #include "aggregator.h"
+#include "scan_timer.h"
 #include <nlohmann/json.hpp>
 #include <sstream>
 #include <iomanip>
@@ -125,6 +126,33 @@ std::vector<std::string> flatten_blocks(const std::vector<std::vector<std::strin
         }
     }
     return lines;
+}
+
+std::string html_escape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        switch (c) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            case '"': out += "&quot;"; break;
+            default: out += c;
+        }
+    }
+    return out;
+}
+
+// Цвет severity-бейджа для HTML-отчёта (совпадает с рангом в severity_rank выше).
+const char* severity_color(const std::string& sev) {
+    switch (severity_rank(sev)) {
+        case 5: return "#c0392b";  // critical
+        case 4: return "#e67e22";  // high
+        case 3: return "#f1c40f";  // medium
+        case 2: return "#3498db";  // low
+        case 1: return "#95a5a6";  // info
+        default: return "#7f8c8d"; // unknown
+    }
 }
 
 std::string fmt_time(std::chrono::system_clock::time_point tp) {
@@ -263,6 +291,107 @@ std::string to_json(const ScanResult& result, const ScanMeta& meta) {
     j["notes"] = result.notes;
 
     return j.dump(2);
+}
+
+void write_html_report(const ScanResult& result, const ScanMeta& meta, std::ostream& out) {
+    std::map<std::string, int> sev_counts;
+    for (const auto& f : result.findings) sev_counts[f.severity]++;
+
+    std::vector<Finding> findings = result.findings;
+    std::sort(findings.begin(), findings.end(), [](const Finding& a, const Finding& b) {
+        return severity_rank(a.severity) > severity_rank(b.severity);
+    });
+
+    out << "<!DOCTYPE html>\n<html lang=\"ru\"><head><meta charset=\"utf-8\">\n"
+        << "<title>yuscan report — " << html_escape(result.target_input) << "</title>\n"
+        << "<style>\n"
+        << "body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;background:#1b1f24;color:#dcdfe4;"
+        << "margin:0;padding:2rem;}\n"
+        << "h1{font-size:1.4rem;margin:0 0 .25rem} h2{font-size:1.05rem;margin:2rem 0 .5rem;color:#9aa4af;"
+        << "border-bottom:1px solid #333;padding-bottom:.3rem}\n"
+        << ".meta{color:#9aa4af;font-size:.9rem;line-height:1.6}\n"
+        << ".summary{display:flex;gap:1rem;flex-wrap:wrap;margin:1rem 0}\n"
+        << ".pill{background:#262b32;border-radius:8px;padding:.5rem 1rem;font-size:.85rem}\n"
+        << "table{border-collapse:collapse;width:100%;font-size:.88rem}\n"
+        << "th,td{text-align:left;padding:.5rem .6rem;border-bottom:1px solid #2c313a;vertical-align:top}\n"
+        << "th{color:#9aa4af;font-weight:600}\n"
+        << ".badge{display:inline-block;color:#0b0d10;font-weight:700;border-radius:5px;padding:.15rem .5rem;"
+        << "font-size:.75rem;text-transform:uppercase}\n"
+        << ".empty{color:#6b7280;font-style:italic}\n"
+        << ".notes{background:#2a2318;border:1px solid #4a3a1a;border-radius:8px;padding:.75rem 1rem;"
+        << "color:#e8c37a;font-size:.88rem}\n"
+        << "code{background:#262b32;padding:.1rem .35rem;border-radius:4px}\n"
+        << "</style></head><body>\n";
+
+    out << "<h1>yuscan report</h1>\n<div class=\"meta\">";
+    out << "Target: <code>" << html_escape(result.target_input) << "</code>";
+    if (!result.resolved_ip.empty() && result.resolved_ip != result.target_input) {
+        out << " (" << html_escape(result.resolved_ip) << ")";
+    }
+    out << "<br>Level " << meta.level << " — " << html_escape(meta.level_desc)
+        << "<br>Started: " << fmt_time(meta.started_at) << " · Finished: " << fmt_time(meta.finished_at)
+        << " · Duration: " << format_duration(meta.duration) << "</div>\n";
+
+    out << "<div class=\"summary\">";
+    out << "<div class=\"pill\">Ports open: <b>" << result.ports.size() << "</b></div>";
+    out << "<div class=\"pill\">Findings: <b>" << result.findings.size() << "</b></div>";
+    out << "<div class=\"pill\">Pages: <b>" << result.paths.size() << "</b></div>";
+    for (const char* sev : {"critical", "high", "medium", "low", "info"}) {
+        auto it = sev_counts.find(sev);
+        if (it == sev_counts.end()) continue;
+        out << "<div class=\"pill\">" << sev << ": <b>" << it->second << "</b></div>";
+    }
+    out << "</div>\n";
+
+    if (!result.notes.empty()) {
+        out << "<h2>Notes</h2>\n<div class=\"notes\"><ul>";
+        for (const auto& n : result.notes) out << "<li>" << html_escape(n) << "</li>";
+        out << "</ul></div>\n";
+    }
+
+    out << "<h2>Ports (" << result.ports.size() << ")</h2>\n";
+    if (result.ports.empty()) {
+        out << "<p class=\"empty\">ничего не найдено</p>\n";
+    } else {
+        out << "<table><tr><th>Port</th><th>Service</th><th>Product / Version</th><th>CPE</th></tr>\n";
+        for (const auto& p : result.ports) {
+            out << "<tr><td>" << p.number << "/" << html_escape(p.protocol)
+                << (p.is_http ? " <span class=\"badge\" style=\"background:#5dade2\">" + p.scheme + "</span>" : "")
+                << "</td><td>" << html_escape(p.service) << "</td><td>"
+                << html_escape(p.product) << (p.version.empty() ? "" : " " + html_escape(p.version))
+                << "</td><td><code>" << html_escape(p.cpe) << "</code></td></tr>\n";
+        }
+        out << "</table>\n";
+    }
+
+    out << "<h2>Findings / CVE (" << result.findings.size() << ")</h2>\n";
+    if (findings.empty()) {
+        out << "<p class=\"empty\">ничего не найдено</p>\n";
+    } else {
+        out << "<table><tr><th>Severity</th><th>Name</th><th>CVE</th><th>Matched at</th></tr>\n";
+        for (const auto& f : findings) {
+            out << "<tr><td><span class=\"badge\" style=\"background:" << severity_color(f.severity) << "\">"
+                << html_escape(f.severity) << "</span></td><td>" << html_escape(f.name)
+                << "</td><td>" << html_escape(f.cve_id) << "</td><td><code>"
+                << html_escape(f.matched_at) << "</code></td></tr>\n";
+        }
+        out << "</table>\n";
+    }
+
+    out << "<h2>Pages (" << result.paths.size() << ")</h2>\n";
+    if (result.paths.empty()) {
+        out << "<p class=\"empty\">ничего не найдено</p>\n";
+    } else {
+        out << "<table><tr><th>Status</th><th>URL</th><th>Size</th></tr>\n";
+        for (const auto& wp : result.paths) {
+            out << "<tr><td>" << wp.status_code << "</td><td><code>" << html_escape(wp.url)
+                << "</code></td><td>" << (wp.content_length >= 0 ? std::to_string(wp.content_length) + " b" : "")
+                << "</td></tr>\n";
+        }
+        out << "</table>\n";
+    }
+
+    out << "</body></html>\n";
 }
 
 } // namespace scanner

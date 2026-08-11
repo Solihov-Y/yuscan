@@ -22,4 +22,8 @@ void write_report(const ScanResult& result, const ScanMeta& meta, std::ostream& 
 // Сериализует результат + метаданные в JSON-строку (для --json).
 std::string to_json(const ScanResult& result, const ScanMeta& meta);
 
+// Пишет самодостаточный HTML-отчёт (инлайн CSS, без внешних CDN — пентест-машины
+// часто без интернета) в переданный поток (для --html).
+void write_html_report(const ScanResult& result, const ScanMeta& meta, std::ostream& out);
+
 } // namespace scanner
